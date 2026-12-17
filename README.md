@@ -1,4 +1,5 @@
 # ezzi54 DNS Monitor Server
+   for education only  Use it at your own risk. I disclaim any responsibility for any misuse of the tool.
 
 ESP32-S3 DNS Server that displays all requested domains via USB Serial.
 
