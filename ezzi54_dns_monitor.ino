@@ -1,31 +1,23 @@
 /*
- * ezzi54 DNS Monitor Server
+ * ezzi54 DNS Monitor Server (DHCP Auto)
  * ESP32-S3 - DNS Server + Serial Monitor Output
  * 
- * الميزات:
- * - خادم DNS يعرض جميع النطاقات المطلوبة عبر USB Serial
- * - إدخال SSID وكلمة المرور عبر Serial أول مرة، وحفظهما في الفلاش
- * - عرض اسم ezzi54 بشكل بارز
- * - أوامر تحكم: reset, status, help
- * - إعادة اتصال تلقائية
- * - طابع زمني لكل طلب
+ * - يستخدم DHCP تلقائياً (لا حاجة لكتابة IP أو Gateway)
+ * - يطلب IP مفضل (192.168.1.200) من الراوتر ليثبت عليه
+ * - يعرض جميع النطاقات عبر USB Serial
+ * - إدخال SSID/Password عبر Serial أول مرة
  */
 
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <Preferences.h>
 
-// ====== الإعدادات العامة ======
 #define DNS_PORT 53
 #define SERIAL_BAUD 115200
-#define APP_NAME "ezzi54"
 
-// عنوان IP ثابت للـ ESP32 (عدّله حسب شبكتك)
-IPAddress localIP(192, 168, 1, 200);
-IPAddress gateway(192, 168, 1, 1);
-IPAddress subnet(255, 255, 255, 0);
+// IP مفضل يطلبه ESP32 من الراوتر عبر DHCP (اختياري)
+IPAddress preferredIP(192, 168, 1, 200);
 
-// ====== المتغيرات العامة ======
 WiFiUDP udp;
 Preferences prefs;
 String currentSSID = "";
@@ -33,7 +25,6 @@ String currentPass = "";
 bool wifiConnected = false;
 unsigned long bootTime = 0;
 
-// ====== الدوال المساعدة ======
 void printBanner() {
   Serial.println();
   Serial.println("╔══════════════════════════════════════════╗");
@@ -60,6 +51,8 @@ void printStatus() {
   if (wifiConnected) {
     Serial.print("   IP: ");
     Serial.println(WiFi.localIP());
+    Serial.print("   Gateway: ");
+    Serial.println(WiFi.gatewayIP());
     Serial.print("   SSID: ");
     Serial.println(currentSSID);
   }
@@ -94,8 +87,10 @@ void requestWiFiCredentials() {
 }
 
 void connectWiFi() {
-  Serial.println("\n⏳ جاري الاتصال بالشبكة...");
-  WiFi.config(localIP, gateway, subnet);
+  Serial.println("\n⏳ جاري الاتصال بالشبكة (DHCP)...");
+
+  // استخدام DHCP تلقائي مع طلب IP مفضل
+  WiFi.config(preferredIP); // يطلب IP المفضل عبر DHCP
   WiFi.begin(currentSSID.c_str(), currentPass.c_str());
 
   int tries = 0;
@@ -110,6 +105,8 @@ void connectWiFi() {
     Serial.println("\n✅ تم الاتصال بنجاح!");
     Serial.print("🌐 IP: ");
     Serial.println(WiFi.localIP());
+    Serial.print("🚪 Gateway: ");
+    Serial.println(WiFi.gatewayIP());
     Serial.println("------------------------------------------");
     Serial.println("👉 اضبط خادم DNS في الراوتر على:");
     Serial.println(WiFi.localIP());
@@ -118,11 +115,10 @@ void connectWiFi() {
   } else {
     wifiConnected = false;
     Serial.println("\n❌ فشل الاتصال! تحقق من الاسم وكلمة المرور.");
-    Serial.println("💡 اكتب 'reset' ثم Enter لمسح البيانات والمحاولة مجدداً.");
+    Serial.println("💡 اكتب 'reset' ثم Enter لمسح البيانات.");
   }
 }
 
-// ====== تحليل DNS ======
 String parseDomainName(uint8_t* buf, int len) {
   if (len < 13) return "";
   int pos = 12;
@@ -180,7 +176,6 @@ void sendDNSResponse(uint8_t* query, int queryLen, IPAddress ip) {
   udp.endPacket();
 }
 
-// ====== الإعداد ======
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(1000);
@@ -201,9 +196,8 @@ void setup() {
   printHelp();
 }
 
-// ====== الحلقة الرئيسية ======
 void loop() {
-  // مراقبة الأوامر عبر Serial
+  // أوامر Serial
   if (Serial.available()) {
     String cmd = Serial.readStringUntil('\n');
     cmd.trim();
@@ -219,7 +213,7 @@ void loop() {
     }
   }
 
-  // إعادة الاتصال التلقائية إذا انقطع
+  // إعادة الاتصال التلقائية
   if (!wifiConnected || WiFi.status() != WL_CONNECTED) {
     if (wifiConnected) {
       Serial.println("⚠️ انقطع الاتصال! جاري إعادة المحاولة...");
@@ -232,7 +226,7 @@ void loop() {
     return;
   }
 
-  // معالجة طلبات DNS
+  // معالجة DNS
   int packetSize = udp.parsePacket();
   if (!packetSize) return;
 
@@ -243,10 +237,8 @@ void loop() {
   String domain = parseDomainName(buf, len);
   if (domain.length() == 0) return;
 
-  // طباعة النطاق مع طابع زمني
   unsigned long sec = (millis() - bootTime) / 1000;
   Serial.printf("🔍 [%lu s] %s\n", sec, domain.c_str());
 
-  // الرد بعنوان IP
-  sendDNSResponse(buf, len, localIP);
+  sendDNSResponse(buf, len, WiFi.localIP());// <-- خطأ هنا: localIP غير معرف، استخدم WiFi.localIP()
 }
