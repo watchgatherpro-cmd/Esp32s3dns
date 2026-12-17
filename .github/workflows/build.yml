@@ -1,0 +1,63 @@
+name: Build ESP32-S3 Firmware
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 Core
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+
+      - name: Compile Sketch
+        run: |
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,FlashSize=8M,PSRAM=opi" \
+            --export-binaries \
+            --output-dir build \
+            .
+
+      - name: List build files
+        run: ls -la build/
+
+      - name: Install esptool
+        run: pip install esptool
+
+      - name: Merge Binaries
+        run: |
+          set -e
+          BOOTLOADER=$(find build -name "*.bootloader.bin" | head -n 1)
+          PARTITIONS=$(find build -name "*.partitions.bin" | head -n 1)
+          APP=$(find build -name "*.ino.bin" | head -n 1)
+          BOOT_APP0=$(find ~/.arduino15/packages/esp32 -name "boot_app0.bin" | head -n 1)
+
+          echo "Bootloader: $BOOTLOADER"
+          echo "Partitions: $PARTITIONS"
+          echo "App: $APP"
+          echo "BootApp0: $BOOT_APP0"
+
+          esptool.py --chip esp32s3 merge_bin -o build/merged.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 8MB \
+            0x0 "$BOOTLOADER" \
+            0x8000 "$PARTITIONS" \
+            0xe000 "$BOOT_APP0" \
+            0x10000 "$APP"
+
+      - name: Upload merged firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ezzi54-merged-firmware
+          path: build/merged.bin
