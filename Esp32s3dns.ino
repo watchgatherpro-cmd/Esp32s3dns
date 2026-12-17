@@ -1,11 +1,9 @@
 /*
- * ezzi54 DNS Monitor Server (DHCP Auto)
- * ESP32-S3 - DNS Server + Serial Monitor Output
- * 
- * - يستخدم DHCP تلقائياً (لا حاجة لكتابة IP أو Gateway)
- * - يطلب IP مفضل (192.168.1.200) من الراوتر ليثبت عليه
- * - يعرض جميع النطاقات عبر USB Serial
- * - إدخال SSID/Password عبر Serial أول مرة
+ * ezzi54 DNS Monitor Server (ESP32-S3)
+ * - Forwards DNS queries to AdGuard DNS (94.140.14.140)
+ * - Prints queried domains over USB Serial
+ * - Auto DHCP with preferred IP 192.168.1.200
+ * - Saves WiFi credentials in flash
  */
 
 #include <WiFi.h>
@@ -15,11 +13,15 @@
 #define DNS_PORT 53
 #define SERIAL_BAUD 115200
 
-// IP مفضل يطلبه ESP32 من الراوتر عبر DHCP (اختياري)
+// AdGuard DNS Server (UDP/53)
+IPAddress ADGUARD_DNS(94, 140, 14, 140);
+// عنوان IP مفضل يطلبه ESP32 عبر DHCP
 IPAddress preferredIP(192, 168, 1, 200);
 
 WiFiUDP udp;
+WiFiUDP upstreamUdp;
 Preferences prefs;
+
 String currentSSID = "";
 String currentPass = "";
 bool wifiConnected = false;
@@ -27,12 +29,13 @@ unsigned long bootTime = 0;
 
 void printBanner() {
   Serial.println();
-  Serial.println("╔══════════════════════════════════════════╗");
-  Serial.println("║                                          ║");
-  Serial.println("║              ezzi54                      ║");
-  Serial.println("║          DNS MONITOR SERVER              ║");
-  Serial.println("║                                          ║");
-  Serial.println("╚══════════════════════════════════════════╝");
+  Serial.println("  ███████╗███████╗███████╗██╗███████╗███████╗");
+  Serial.println("  ██╔════╝╚══███╔╝╚══███╔╝██║██╔════╝██╔════╝");
+  Serial.println("  █████╗    ███╔╝   ███╔╝ ██║███████╗███████╗");
+  Serial.println("  ██╔══╝   ███╔╝   ███╔╝  ██║╚════██║╚════██║");
+  Serial.println("  ███████╗███████╗███████╗██║███████║███████║");
+  Serial.println("  ╚══════╝╚══════╝╚══════╝╚═╝╚══════╝╚══════╝");
+  Serial.println("             D N S   M O N I T O R");
   Serial.println();
 }
 
@@ -49,12 +52,9 @@ void printStatus() {
   Serial.print("   WiFi: ");
   Serial.println(wifiConnected ? "✅ متصل" : "❌ غير متصل");
   if (wifiConnected) {
-    Serial.print("   IP: ");
-    Serial.println(WiFi.localIP());
-    Serial.print("   Gateway: ");
-    Serial.println(WiFi.gatewayIP());
-    Serial.print("   SSID: ");
-    Serial.println(currentSSID);
+    Serial.print("   IP: "); Serial.println(WiFi.localIP());
+    Serial.print("   Gateway: "); Serial.println(WiFi.gatewayIP());
+    Serial.print("   SSID: "); Serial.println(currentSSID);
   }
   Serial.print("   وقت التشغيل: ");
   Serial.print((millis() - bootTime) / 1000);
@@ -82,15 +82,12 @@ void requestWiFiCredentials() {
   prefs.putString("pass", pass);
   currentSSID = ssid;
   currentPass = pass;
-
   Serial.println("💾 تم حفظ بيانات الشبكة!");
 }
 
 void connectWiFi() {
   Serial.println("\n⏳ جاري الاتصال بالشبكة (DHCP)...");
-
-  // استخدام DHCP تلقائي مع طلب IP مفضل
-  WiFi.config(preferredIP); // يطلب IP المفضل عبر DHCP
+  WiFi.config(preferredIP); // طلب IP مفضل عبر DHCP
   WiFi.begin(currentSSID.c_str(), currentPass.c_str());
 
   int tries = 0;
@@ -103,15 +100,15 @@ void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     wifiConnected = true;
     Serial.println("\n✅ تم الاتصال بنجاح!");
-    Serial.print("🌐 IP: ");
-    Serial.println(WiFi.localIP());
-    Serial.print("🚪 Gateway: ");
-    Serial.println(WiFi.gatewayIP());
+    Serial.print("🌐 IP: "); Serial.println(WiFi.localIP());
+    Serial.print("🚪 Gateway: "); Serial.println(WiFi.gatewayIP());
+    Serial.print("🔖 MAC: "); Serial.println(WiFi.macAddress());
     Serial.println("------------------------------------------");
-    Serial.println("👉 اضبط خادم DNS في الراوتر على:");
+    Serial.println("👉 اضبط خادم DNS في الهاتف/الراوتر على:");
     Serial.println(WiFi.localIP());
     Serial.println("------------------------------------------\n");
     udp.begin(DNS_PORT);
+    upstreamUdp.begin(0);
   } else {
     wifiConnected = false;
     Serial.println("\n❌ فشل الاتصال! تحقق من الاسم وكلمة المرور.");
@@ -123,57 +120,39 @@ String parseDomainName(uint8_t* buf, int len) {
   if (len < 13) return "";
   int pos = 12;
   String domain = "";
-
   while (pos < len) {
     uint8_t labelLen = buf[pos];
     if (labelLen == 0) break;
     if (labelLen > 63) return "";
     pos++;
     if (pos + labelLen > len) return "";
-
-    for (int i = 0; i < labelLen; i++) {
-      domain += (char)buf[pos + i];
-    }
+    for (int i = 0; i < labelLen; i++) domain += (char)buf[pos + i];
     domain += ".";
     pos += labelLen;
   }
-
   if (domain.endsWith(".")) domain.remove(domain.length() - 1);
   return domain;
 }
 
-void sendDNSResponse(uint8_t* query, int queryLen, IPAddress ip) {
-  uint8_t response[512];
-  int pos = 0;
+void forwardDNSQuery(uint8_t* query, int queryLen) {
+  upstreamUdp.beginPacket(ADGUARD_DNS, 53);
+  upstreamUdp.write(query, queryLen);
+  upstreamUdp.endPacket();
 
-  memcpy(response, query, queryLen);
-  pos = queryLen;
+  unsigned long start = millis();
+  while (!upstreamUdp.parsePacket() && millis() - start < 2000) {
+    delay(1);
+  }
 
-  response[2] = 0x81;
-  response[3] = 0x80;
-  response[6] = 0x00;
-  response[7] = 0x01;
-
-  response[pos++] = 0xC0;
-  response[pos++] = 0x0C;
-  response[pos++] = 0x00;
-  response[pos++] = 0x01;
-  response[pos++] = 0x00;
-  response[pos++] = 0x01;
-  response[pos++] = 0x00;
-  response[pos++] = 0x00;
-  response[pos++] = 0x00;
-  response[pos++] = 0x3C;
-  response[pos++] = 0x00;
-  response[pos++] = 0x04;
-  response[pos++] = ip[0];
-  response[pos++] = ip[1];
-  response[pos++] = ip[2];
-  response[pos++] = ip[3];
-
-  udp.beginPacket(udp.remoteIP(), udp.remotePort());
-  udp.write(response, pos);
-  udp.endPacket();
+  if (upstreamUdp.parsePacket()) {
+    uint8_t response[512];
+    int len = upstreamUdp.read(response, sizeof(response));
+    if (len > 0) {
+      udp.beginPacket(udp.remoteIP(), udp.remotePort());
+      udp.write(response, len);
+      udp.endPacket();
+    }
+  }
 }
 
 void setup() {
@@ -220,9 +199,7 @@ void loop() {
       wifiConnected = false;
     }
     delay(5000);
-    if (currentSSID.length() > 0) {
-      connectWiFi();
-    }
+    if (currentSSID.length() > 0) connectWiFi();
     return;
   }
 
@@ -240,5 +217,6 @@ void loop() {
   unsigned long sec = (millis() - bootTime) / 1000;
   Serial.printf("🔍 [%lu s] %s\n", sec, domain.c_str());
 
-  sendDNSResponse(buf, len, WiFi.localIP());// <-- خطأ هنا: localIP غير معرف، استخدم WiFi.localIP()
+  // إعادة التوجيه إلى AdGuard DNS
+  forwardDNSQuery(buf, len);
 }
