@@ -4,13 +4,12 @@
  * - Option 1: Monitor traffic only (forward to AdGuard)
  * - Option 2: Redirect one domain to another domain/IP
  * - Option 3: Catch-all redirect to one domain (except the target itself)
- * - Supports domain names and IP addresses as targets
+ * - Prints client IP for every DNS query
  */
 
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <Preferences.h>
-#include <map>
 
 #define DNS_PORT 53
 #define SERIAL_BAUD 115200
@@ -26,18 +25,11 @@ String currentPass = "";
 bool wifiConnected = false;
 unsigned long bootTime = 0;
 
-// وضع التشغيل
-// 0 = لم يتم الاختيار بعد
-// 1 = عرض الترافيك فقط
-// 2 = توجيه موقع واحد
-// 3 = توجيه شامل
-int mode = 0;
-
-// إعدادات وضع 2 و 3
-String targetDomain = "";   // النطاق المطلوب (في وضع 2)
-IPAddress targetIP;         // IP الهدف (بعد الحل)
-String catchAllDomain = ""; // النطاق الهدف في وضع 3
-IPAddress catchAllIP;       // IP الهدف في وضع 3
+int mode = 0; // 1=monitor, 2=single redirect, 3=catch-all
+String targetDomain = "";
+IPAddress targetIP;
+String catchAllDomain = "";
+IPAddress catchAllIP;
 bool catchAllResolved = false;
 
 // ====== شعار ======
@@ -142,7 +134,7 @@ void connectWiFi() {
   }
 }
 
-// ====== DNS Helpers ======
+// ====== DNS ======
 String parseDomainName(uint8_t* buf, int len) {
   if (len < 13) return "";
   int pos = 12;
@@ -162,17 +154,14 @@ String parseDomainName(uint8_t* buf, int len) {
 }
 
 bool resolveViaAdGuard(String domain, IPAddress &outIP) {
-  // بناء استعلام A بسيط
   uint8_t query[256];
   int pos = 0;
-  query[pos++] = 0x12; query[pos++] = 0x34; // ID
-  query[pos++] = 0x01; query[pos++] = 0x00; // Flags: standard query
-  query[pos++] = 0x00; query[pos++] = 0x01; // QDCOUNT
+  query[pos++] = 0x12; query[pos++] = 0x34;
+  query[pos++] = 0x01; query[pos++] = 0x00;
+  query[pos++] = 0x00; query[pos++] = 0x01;
   query[pos++] = 0x00; query[pos++] = 0x00;
   query[pos++] = 0x00; query[pos++] = 0x00;
   query[pos++] = 0x00; query[pos++] = 0x00;
-
-  // QNAME
   int start = 0;
   for (int i = 0; i <= (int)domain.length(); i++) {
     if (i == (int)domain.length() || domain[i] == '.') {
@@ -184,13 +173,12 @@ bool resolveViaAdGuard(String domain, IPAddress &outIP) {
     }
   }
   query[pos++] = 0x00;
-  query[pos++] = 0x00; query[pos++] = 0x01; // QTYPE A
-  query[pos++] = 0x00; query[pos++] = 0x01; // QCLASS IN
+  query[pos++] = 0x00; query[pos++] = 0x01;
+  query[pos++] = 0x00; query[pos++] = 0x01;
 
   upstreamUdp.beginPacket(ADGUARD_DNS, 53);
   upstreamUdp.write(query, pos);
   upstreamUdp.endPacket();
-
   unsigned long t0 = millis();
   while (!upstreamUdp.parsePacket() && millis() - t0 < 3000) delay(1);
   if (!upstreamUdp.parsePacket()) return false;
@@ -199,7 +187,6 @@ bool resolveViaAdGuard(String domain, IPAddress &outIP) {
   int len = upstreamUdp.read(resp, sizeof(resp));
   if (len < 12) return false;
 
-  // ابحث عن أول A record في الرد
   int idx = 12;
   while (idx < len) {
     uint8_t lbl = resp[idx];
@@ -207,10 +194,7 @@ bool resolveViaAdGuard(String domain, IPAddress &outIP) {
     if (lbl & 0xC0) { idx += 2; break; }
     idx += 1 + lbl;
   }
-  // تخطي QTYPE+QCLASS
   idx += 4;
-  // تخطي أي إجابات/سلطة/إضافية قبل ANCOUNT غير ضروري هنا للتبسيط
-  // لكن نبحث عن 4 بايت IP متبوعة بـ RDLENGTH=4
   for (int i = idx; i + 10 < len; i++) {
     if (resp[i] == 0x00 && resp[i+1] == 0x01 &&
         resp[i+2] == 0x00 && resp[i+3] == 0x01 &&
@@ -262,7 +246,7 @@ void forwardDNSQuery(uint8_t* query, int queryLen) {
   }
 }
 
-// ====== الإدخال التفاعلي ======
+// ====== إدخال تفاعلي ======
 String readSerialLine() {
   while (!Serial.available()) delay(10);
   String s = Serial.readStringUntil('\n');
@@ -282,7 +266,7 @@ void selectMode() {
       Serial.println("🔹 أدخل النطاق المطلوب (مثال: facebook.com):");
       String req = readSerialLine();
       if (req.length() == 0) { Serial.println("❌ فارغ."); continue; }
-      Serial.println("🔹 أدخل الهدف (IP مثل 157.240.1.35 أو نطاق مثل instagram.com):");
+      Serial.println("🔹 أدخل الهدف (IP أو نطاق):");
       String tgt = readSerialLine();
       if (tgt.length() == 0) { Serial.println("❌ فارغ."); continue; }
       IPAddress ip;
@@ -291,7 +275,7 @@ void selectMode() {
       } else {
         Serial.print("⏳ جاري حل النطاق "); Serial.println(tgt);
         if (!resolveViaAdGuard(tgt, ip)) {
-          Serial.println("❌ فشل حل النطاق. تحقق من الاتصال.");
+          Serial.println("❌ فشل حل النطاق.");
           continue;
         }
         targetIP = ip;
@@ -302,7 +286,7 @@ void selectMode() {
       Serial.print(" -> "); Serial.println(targetIP);
       return;
     } else if (choice == "3") {
-      Serial.println("🔹 أدخل النطاق الذي سيتم توجيه كل الطلبات إليه (مثال: example.com):");
+      Serial.println("🔹 أدخل النطاق الهدف (سيتم توجيه كل الطلبات إليه):");
       String tgt = readSerialLine();
       if (tgt.length() == 0) { Serial.println("❌ فارغ."); continue; }
       IPAddress ip;
@@ -330,7 +314,7 @@ void selectMode() {
       Serial.println("✅ تم إلغاء التوجيه. وضع 1: عرض الترافيك فقط.");
       return;
     } else {
-      Serial.println("❓ اختيار غير صالح. اختر 1، 2، 3، أو 4.");
+      Serial.println("❓ اختيار غير صالح.");
     }
   }
 }
@@ -359,7 +343,6 @@ void setup() {
 }
 
 void loop() {
-  // أوامر سريعة أثناء التشغيل
   if (Serial.available()) {
     String cmd = Serial.readStringUntil('\n');
     cmd.trim();
@@ -396,8 +379,14 @@ void loop() {
   String domain = parseDomainName(buf, len);
   if (domain.length() == 0) return;
 
+  IPAddress clientIP = udp.remoteIP();
   unsigned long sec = (millis() - bootTime) / 1000;
-  Serial.printf("🔍 [%lu s] %s\n", sec, domain.c_str());
+
+  // 🔥 الطباعة الجديدة مع IP العميل
+  Serial.printf("🔍 [%lu s] [%s] %s\n",
+                sec,
+                clientIP.toString().c_str(),
+                domain.c_str());
 
   if (mode == 1) {
     forwardDNSQuery(buf, len);
