@@ -1,9 +1,9 @@
 /*
- * ezzi54 DNS Monitor & Traffic Control v2.7 (ESP32-S3)
+ * ezzi54 DNS Monitor & Traffic Control v2.8 (ESP32-S3)
  * - All messages in English
+ * - Internet connectivity test with delays between lines
  * - PRIMARY_DNS = Gateway IP automatically
  * - Fallback to 8.8.8.8 / 1.1.1.1
- * - Internet connectivity test (ping + hostByName)
  * - Auto WiFi scan on boot & failure
  * - DNS Cache (5 min TTL, 80 entries)
  * - Interactive menu: 1=monitor, 2=single, 3=catch-all, 4=off
@@ -111,24 +111,52 @@ bool scanNetworks(bool printTable = true) {
   return found;
 }
 
-// ====== Internet Connectivity Test ======
+// ====== Internet Connectivity Test (with delays) ======
 void testInternetConnectivity() {
   Serial.println("==========================================");
+  delay(400);
   Serial.println("Internet Connectivity Test:");
-  Serial.print("   Ping Gateway ("); Serial.print(WiFi.gatewayIP()); Serial.print("): ");
-  Serial.println(WiFi.ping(WiFi.gatewayIP()) ? "OK" : "FAIL");
-  Serial.print("   Ping 8.8.8.8: ");
-  Serial.println(WiFi.ping(IPAddress(8,8,8,8)) ? "OK" : "FAIL");
-  Serial.print("   Ping 1.1.1.1: ");
-  Serial.println(WiFi.ping(IPAddress(1,1,1,1)) ? "OK" : "FAIL");
+  delay(400);
+
+  Serial.print("   RSSI: ");
+  Serial.println(WiFi.RSSI());
+  delay(400);
 
   IPAddress testIP;
-  if (WiFi.hostByName("google.com", testIP)) {
-    Serial.print("   DNS resolve google.com: OK -> "); Serial.println(testIP);
+  bool dnsOK = WiFi.hostByName("google.com", testIP);
+  if (dnsOK) {
+    Serial.print("   DNS resolve google.com: OK -> ");
+    Serial.println(testIP);
   } else {
     Serial.println("   DNS resolve google.com: FAIL");
   }
-  Serial.println("==========================================\n");
+  delay(400);
+
+  WiFiClient client1;
+  client1.setTimeout(2000);
+  bool tcp1 = client1.connect(IPAddress(8,8,8,8), 53);
+  if (tcp1) {
+    Serial.println("   TCP connect 8.8.8.8:53: OK");
+    client1.stop();
+  } else {
+    Serial.println("   TCP connect 8.8.8.8:53: FAIL");
+  }
+  delay(400);
+
+  WiFiClient client2;
+  client2.setTimeout(2000);
+  bool tcp2 = client2.connect(IPAddress(1,1,1,1), 53);
+  if (tcp2) {
+    Serial.println("   TCP connect 1.1.1.1:53: OK");
+    client2.stop();
+  } else {
+    Serial.println("   TCP connect 1.1.1.1:53: FAIL");
+  }
+  delay(400);
+
+  Serial.println("==========================================");
+  delay(400);
+  Serial.println();
 }
 
 // ====== DNS Cache ======
@@ -174,7 +202,7 @@ void printBanner() {
   Serial.println("  ██╔══╝   ███╔╝   ███╔╝  ██║╚════██║╚════██║");
   Serial.println("  ███████╗███████╗███████╗██║███████║███████║");
   Serial.println("  ╚══════╝╚══════╝╚══════╝╚═╝╚══════╝╚══════╝");
-  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.7");
+  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.8");
   Serial.println();
 }
 
