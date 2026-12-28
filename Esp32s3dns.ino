@@ -1,8 +1,11 @@
 /*
- * ezzi54 DNS Monitor & Traffic Control v2.4 (ESP32-S3)
- * - Automatic WiFi scan on boot and on failure
- * - Full logging + error reporting over USB Serial
- * - DNS Cache, Fallback, WiFi.hostByName
+ * ezzi54 DNS Monitor & Traffic Control v2.5 (ESP32-S3)
+ * - PRIMARY_DNS = Gateway IP تلقائياً (يعمل على أي شبكة)
+ * - Fallback to 8.8.8.8/1.1.1.1
+ * - Auto WiFi scan on boot & failure
+ * - DNS Cache (5 min TTL, 80 entries)
+ * - Full logging + error reporting
+ * - Interactive menu: 1=monitor, 2=single, 3=catch-all, 4=off
  */
 
 #include <WiFi.h>
@@ -14,9 +17,12 @@
 #define SERIAL_BAUD 115200
 #define CACHE_TTL_MS 300000UL
 #define CACHE_MAX_SIZE 80
+#define UPSTREAM_TIMEOUT_MS 500
 
-IPAddress PRIMARY_DNS(94, 140, 14, 140);
+// سيُملأ تلقائياً من WiFi.gatewayIP() بعد الاتصال
+IPAddress PRIMARY_DNS;
 IPAddress FALLBACK_DNS(8, 8, 8, 8);
+IPAddress FALLBACK_DNS2(1, 1, 1, 1);
 
 WiFiUDP udp;
 WiFiUDP upstreamUdp;
@@ -58,14 +64,8 @@ String wifiStatusToString(wl_status_t st) {
 bool scanNetworks(bool printTable = true) {
   logInfo("بدء فحص الشبكات المتاحة (2.4GHz)...");
   int n = WiFi.scanNetworks(false, false);
-  if (n < 0) {
-    logError("فشل فحص الشبكات. رمز: " + String(n));
-    return false;
-  }
-  if (n == 0) {
-    logWarn("لم يتم العثور على أي شبكة في النطاق.");
-    return false;
-  }
+  if (n < 0) { logError("فشل فحص الشبكات. رمز: " + String(n)); return false; }
+  if (n == 0) { logWarn("لم يتم العثور على أي شبكة في النطاق."); return false; }
 
   if (printTable) {
     Serial.println();
@@ -90,9 +90,7 @@ bool scanNetworks(bool printTable = true) {
                     i + 1, ssid.c_str(), rssi, ch, encStr.c_str());
     }
 
-    if (ssid.equalsIgnoreCase(currentSSID)) {
-      found = true;
-    }
+    if (ssid.equalsIgnoreCase(currentSSID)) found = true;
   }
 
   if (printTable) {
@@ -101,9 +99,8 @@ bool scanNetworks(bool printTable = true) {
   }
 
   if (currentSSID.length() > 0) {
-    if (found) {
-      logSuccess("الشبكة \"" + currentSSID + "\" موجودة في النطاق.");
-    } else {
+    if (found) logSuccess("الشبكة \"" + currentSSID + "\" موجودة في النطاق.");
+    else {
       logWarn("الشبكة \"" + currentSSID + "\" غير موجودة في النطاق!");
       Serial.println("   💡 الأسباب المحتملة:");
       Serial.println("      - الشبكة تبث على 5GHz فقط (ESP32 يدعم 2.4GHz فقط)");
@@ -111,7 +108,6 @@ bool scanNetworks(bool printTable = true) {
       Serial.println("      - الجهاز بعيد عن الراوتر");
     }
   }
-
   return found;
 }
 
@@ -158,7 +154,7 @@ void printBanner() {
   Serial.println("  ██╔══╝   ███╔╝   ███╔╝  ██║╚════██║╚════██║");
   Serial.println("  ███████╗███████╗███████╗██║███████║███████║");
   Serial.println("  ╚══════╝╚══════╝╚══════╝╚═╝╚══════╝╚══════╝");
-  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.4");
+  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.5");
   Serial.println();
 }
 
@@ -182,6 +178,7 @@ void printStatus() {
     Serial.print("   Gateway: "); Serial.println(WiFi.gatewayIP());
     Serial.print("   SSID: "); Serial.println(currentSSID);
     Serial.print("   RSSI: "); Serial.println(WiFi.RSSI());
+    Serial.print("   PRIMARY_DNS: "); Serial.println(PRIMARY_DNS);
   }
   Serial.print("   DNS Cache size: "); Serial.println(dnsCache.size());
   Serial.print("   الوقت: "); Serial.print((millis() - bootTime) / 1000); Serial.println(" ثانية");
@@ -229,14 +226,20 @@ void connectWiFi() {
   if (st == WL_CONNECTED) {
     wifiConnected = true;
     logSuccess("تم الاتصال بنجاح!");
+
+    // اجعل DNS الأساسي هو عنوان الراوتر تلقائياً
+    PRIMARY_DNS = WiFi.gatewayIP();
+
     Serial.print("🌐 IP: "); Serial.println(WiFi.localIP());
     Serial.print("🚪 Gateway: "); Serial.println(WiFi.gatewayIP());
+    Serial.print("🧭 PRIMARY_DNS (تلقائي): "); Serial.println(PRIMARY_DNS);
     Serial.print("📡 RSSI: "); Serial.println(WiFi.RSSI());
     Serial.print("🔖 MAC: "); Serial.println(WiFi.macAddress());
     Serial.println("------------------------------------------");
     Serial.println("👉 اضبط DNS في الهاتف/الراوتر على:");
     Serial.println(WiFi.localIP());
     Serial.println("------------------------------------------\n");
+
     if (!udp.begin(DNS_PORT)) logError("فشل بدء UDP على المنفذ 53!");
     else logInfo("UDP DNS جاهز على المنفذ 53");
     if (!upstreamUdp.begin(0)) logError("فشل بدء upstreamUdp!");
@@ -305,7 +308,7 @@ bool forwardWithFallback(uint8_t* query, int queryLen, IPAddress dnsServer) {
   upstreamUdp.write(query, queryLen);
   upstreamUdp.endPacket();
   unsigned long t0 = millis();
-  while (!upstreamUdp.parsePacket() && millis() - t0 < 1500) delay(1);
+  while (!upstreamUdp.parsePacket() && millis() - t0 < UPSTREAM_TIMEOUT_MS) delay(1);
   if (!upstreamUdp.parsePacket()) return false;
   uint8_t response[512];
   int len = upstreamUdp.read(response, sizeof(response));
@@ -318,9 +321,12 @@ bool forwardWithFallback(uint8_t* query, int queryLen, IPAddress dnsServer) {
 
 void forwardDNSQuery(uint8_t* query, int queryLen) {
   if (!forwardWithFallback(query, queryLen, PRIMARY_DNS)) {
-    logWarn("AdGuard فشل، جاري استخدام Fallback (8.8.8.8)");
+    logWarn("Gateway DNS فشل، جاري استخدام Fallback (8.8.8.8)");
     if (!forwardWithFallback(query, queryLen, FALLBACK_DNS)) {
-      logError("Fallback فشل أيضاً!");
+      logWarn("Fallback 1 فشل، جاري استخدام 1.1.1.1");
+      if (!forwardWithFallback(query, queryLen, FALLBACK_DNS2)) {
+        logError("جميع خوادم DNS فشلت!");
+      }
     }
   }
 }
@@ -389,7 +395,6 @@ void setup() {
   WiFi.disconnect(true);
   delay(100);
 
-  // فحص تلقائي للشبكات عند البدء
   scanNetworks(true);
 
   prefs.begin("wifi_cfg", false);
@@ -458,7 +463,7 @@ void loop() {
     upstreamUdp.write(buf, len);
     upstreamUdp.endPacket();
     unsigned long t0 = millis();
-    while (!upstreamUdp.parsePacket() && millis() - t0 < 1500) delay(1);
+    while (!upstreamUdp.parsePacket() && millis() - t0 < UPSTREAM_TIMEOUT_MS) delay(1);
     if (upstreamUdp.parsePacket()) {
       uint8_t response[512];
       int rlen = upstreamUdp.read(response, sizeof(response));
@@ -476,8 +481,8 @@ void loop() {
       udp.write(response, rlen);
       udp.endPacket();
     } else {
-      logWarn("AdGuard فشل، استخدام Fallback");
-      forwardWithFallback(buf, len, FALLBACK_DNS);
+      logWarn("Gateway DNS فشل، استخدام Fallback");
+      forwardDNSQuery(buf, len);
     }
   } else if (mode == 2) {
     if (domain.equalsIgnoreCase(targetDomain)) {
