@@ -1,11 +1,8 @@
 /*
- * ezzi54 DNS Monitor & Traffic Control v2.2 (ESP32-S3)
- * - Waits for USB CDC readiness before printing banner
- * - DNS Cache (5 min TTL, 80 entries)
- * - Fallback to 8.8.8.8 if AdGuard fails
- * - WiFi.hostByName for reliable domain resolution
- * - Prints client IP only (no hostname lookup)
- * - Interactive menu: 1=monitor, 2=single, 3=catch-all, 4=off
+ * ezzi54 DNS Monitor & Traffic Control v2.4 (ESP32-S3)
+ * - Automatic WiFi scan on boot and on failure
+ * - Full logging + error reporting over USB Serial
+ * - DNS Cache, Fallback, WiFi.hostByName
  */
 
 #include <WiFi.h>
@@ -15,11 +12,11 @@
 
 #define DNS_PORT 53
 #define SERIAL_BAUD 115200
-#define CACHE_TTL_MS 300000UL   // 5 دقائق
+#define CACHE_TTL_MS 300000UL
 #define CACHE_MAX_SIZE 80
 
-IPAddress PRIMARY_DNS(94, 140, 14, 140);   // AdGuard DNS
-IPAddress FALLBACK_DNS(8, 8, 8, 8);        // Google DNS
+IPAddress PRIMARY_DNS(94, 140, 14, 140);
+IPAddress FALLBACK_DNS(8, 8, 8, 8);
 
 WiFiUDP udp;
 WiFiUDP upstreamUdp;
@@ -30,7 +27,6 @@ String currentPass = "";
 bool wifiConnected = false;
 unsigned long bootTime = 0;
 
-// 1=monitor, 2=single redirect, 3=catch-all
 int mode = 0;
 String targetDomain = "";
 IPAddress targetIP;
@@ -38,13 +34,93 @@ String catchAllDomain = "";
 IPAddress catchAllIP;
 bool catchAllResolved = false;
 
+// ====== Logging ======
+void logInfo(const String &msg) { Serial.printf("ℹ️ [%lu] %s\n", millis(), msg.c_str()); }
+void logError(const String &msg) { Serial.printf("❌ [%lu] %s\n", millis(), msg.c_str()); }
+void logWarn(const String &msg) { Serial.printf("⚠️ [%lu] %s\n", millis(), msg.c_str()); }
+void logSuccess(const String &msg) { Serial.printf("✅ [%lu] %s\n", millis(), msg.c_str()); }
+void logDNS(const String &msg) { Serial.printf("🔍 [%lu] %s\n", millis(), msg.c_str()); }
+
+String wifiStatusToString(wl_status_t st) {
+  switch (st) {
+    case WL_IDLE_STATUS:     return "IDLE";
+    case WL_NO_SSID_AVAIL:   return "NO_SSID_AVAIL (SSID غير موجود أو 5GHz فقط)";
+    case WL_SCAN_COMPLETED:  return "SCAN_COMPLETED";
+    case WL_CONNECTED:       return "CONNECTED";
+    case WL_CONNECT_FAILED:  return "CONNECT_FAILED (كلمة مرور خاطئة أو حجب MAC)";
+    case WL_CONNECTION_LOST: return "CONNECTION_LOST";
+    case WL_DISCONNECTED:    return "DISCONNECTED (فشل عام)";
+    default:                 return "UNKNOWN";
+  }
+}
+
+// ====== WiFi Scan ======
+bool scanNetworks(bool printTable = true) {
+  logInfo("بدء فحص الشبكات المتاحة (2.4GHz)...");
+  int n = WiFi.scanNetworks(false, false);
+  if (n < 0) {
+    logError("فشل فحص الشبكات. رمز: " + String(n));
+    return false;
+  }
+  if (n == 0) {
+    logWarn("لم يتم العثور على أي شبكة في النطاق.");
+    return false;
+  }
+
+  if (printTable) {
+    Serial.println();
+    Serial.println("══════════════════════════════════════════════════════");
+    Serial.println("📡 الشبكات المتاحة (2.4GHz):");
+    Serial.println("──────────────────────────────────────────────────────");
+    Serial.println("#   SSID                       RSSI  CH  ENC");
+    Serial.println("──────────────────────────────────────────────────────");
+  }
+
+  bool found = false;
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    if (ssid.length() == 0) ssid = "(مخفي)";
+    int rssi = WiFi.RSSI(i);
+    int ch = WiFi.channel(i);
+    wifi_auth_mode_t enc = WiFi.encryptionType(i);
+    String encStr = (enc == WIFI_AUTH_OPEN) ? "OPEN" : "WPA/WPA2";
+
+    if (printTable) {
+      Serial.printf("%-3d %-28s %4d  %2d  %s\n",
+                    i + 1, ssid.c_str(), rssi, ch, encStr.c_str());
+    }
+
+    if (ssid.equalsIgnoreCase(currentSSID)) {
+      found = true;
+    }
+  }
+
+  if (printTable) {
+    Serial.println("══════════════════════════════════════════════════════");
+    Serial.println();
+  }
+
+  if (currentSSID.length() > 0) {
+    if (found) {
+      logSuccess("الشبكة \"" + currentSSID + "\" موجودة في النطاق.");
+    } else {
+      logWarn("الشبكة \"" + currentSSID + "\" غير موجودة في النطاق!");
+      Serial.println("   💡 الأسباب المحتملة:");
+      Serial.println("      - الشبكة تبث على 5GHz فقط (ESP32 يدعم 2.4GHz فقط)");
+      Serial.println("      - SSID مخفي");
+      Serial.println("      - الجهاز بعيد عن الراوتر");
+    }
+  }
+
+  return found;
+}
+
 // ====== DNS Cache ======
 struct CacheEntry {
   String domain;
   IPAddress ip;
   unsigned long timestamp;
 };
-
 std::map<String, CacheEntry> dnsCache;
 
 bool cacheLookup(const String &domain, IPAddress &outIP) {
@@ -82,7 +158,7 @@ void printBanner() {
   Serial.println("  ██╔══╝   ███╔╝   ███╔╝  ██║╚════██║╚════██║");
   Serial.println("  ███████╗███████╗███████╗██║███████║███████║");
   Serial.println("  ╚══════╝╚══════╝╚══════╝╚═╝╚══════╝╚══════╝");
-  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.2");
+  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.4");
   Serial.println();
 }
 
@@ -94,7 +170,7 @@ void printMenu() {
   Serial.println("║  3 = توجيه كل المواقع إلى موقع محدد      ║");
   Serial.println("║  4 = إلغاء التوجيه والعودة للعرض فقط     ║");
   Serial.println("╚══════════════════════════════════════════╝");
-  Serial.println("🔹 اكتب الرقم ثم اضغط Enter:");
+  Serial.println("🔹 اكتب الرقم ثم اضغط Enter (أو 'scan' لفحص الشبكات):");
 }
 
 void printStatus() {
@@ -105,6 +181,7 @@ void printStatus() {
     Serial.print("   IP: "); Serial.println(WiFi.localIP());
     Serial.print("   Gateway: "); Serial.println(WiFi.gatewayIP());
     Serial.print("   SSID: "); Serial.println(currentSSID);
+    Serial.print("   RSSI: "); Serial.println(WiFi.RSSI());
   }
   Serial.print("   DNS Cache size: "); Serial.println(dnsCache.size());
   Serial.print("   الوقت: "); Serial.print((millis() - bootTime) / 1000); Serial.println(" ثانية");
@@ -126,37 +203,50 @@ void requestWiFiCredentials() {
   Serial.println("🔹 أدخل اسم الشبكة (SSID) ثم اضغط Enter:");
   while (!Serial.available()) { delay(10); }
   String ssid = Serial.readStringUntil('\n'); ssid.trim();
-  if (ssid.length() == 0) { Serial.println("❌ SSID فارغ!"); return; }
+  if (ssid.length() == 0) { logError("SSID فارغ!"); return; }
   Serial.println("🔹 أدخل كلمة المرور ثم اضغط Enter:");
   while (!Serial.available()) { delay(10); }
   String pass = Serial.readStringUntil('\n'); pass.trim();
   prefs.putString("ssid", ssid);
   prefs.putString("pass", pass);
   currentSSID = ssid; currentPass = pass;
-  Serial.println("💾 تم حفظ بيانات الشبكة!");
+  logSuccess("تم حفظ بيانات الشبكة!");
 }
 
 void connectWiFi() {
   Serial.println("\n⏳ جاري الاتصال بالشبكة...");
+  WiFi.disconnect(true);
+  delay(200);
+  WiFi.mode(WIFI_STA);
   WiFi.begin(currentSSID.c_str(), currentPass.c_str());
+
   int tries = 0;
   while (WiFi.status() != WL_CONNECTED && tries < 30) {
     delay(500); Serial.print("."); tries++;
   }
-  if (WiFi.status() == WL_CONNECTED) {
+
+  wl_status_t st = WiFi.status();
+  if (st == WL_CONNECTED) {
     wifiConnected = true;
-    Serial.println("\n✅ تم الاتصال بنجاح!");
+    logSuccess("تم الاتصال بنجاح!");
     Serial.print("🌐 IP: "); Serial.println(WiFi.localIP());
     Serial.print("🚪 Gateway: "); Serial.println(WiFi.gatewayIP());
+    Serial.print("📡 RSSI: "); Serial.println(WiFi.RSSI());
+    Serial.print("🔖 MAC: "); Serial.println(WiFi.macAddress());
     Serial.println("------------------------------------------");
     Serial.println("👉 اضبط DNS في الهاتف/الراوتر على:");
     Serial.println(WiFi.localIP());
     Serial.println("------------------------------------------\n");
-    udp.begin(DNS_PORT);
-    upstreamUdp.begin(0);
+    if (!udp.begin(DNS_PORT)) logError("فشل بدء UDP على المنفذ 53!");
+    else logInfo("UDP DNS جاهز على المنفذ 53");
+    if (!upstreamUdp.begin(0)) logError("فشل بدء upstreamUdp!");
+    else logInfo("upstreamUdp جاهز على منفذ عشوائي");
   } else {
     wifiConnected = false;
-    Serial.println("\n❌ فشل الاتصال! اكتب 'reset' ثم Enter.");
+    logError("فشل الاتصال! السبب: " + wifiStatusToString(st));
+    Serial.println("💡 جاري فحص الشبكات لمعرفة السبب...");
+    scanNetworks(true);
+    Serial.println("💡 اكتب 'reset' ثم Enter لمسح البيانات، أو 'scan' لإعادة الفحص.");
   }
 }
 
@@ -228,8 +318,10 @@ bool forwardWithFallback(uint8_t* query, int queryLen, IPAddress dnsServer) {
 
 void forwardDNSQuery(uint8_t* query, int queryLen) {
   if (!forwardWithFallback(query, queryLen, PRIMARY_DNS)) {
-    Serial.println("   ⚠️ AdGuard فشل، جاري استخدام Fallback (8.8.8.8)");
-    forwardWithFallback(query, queryLen, FALLBACK_DNS);
+    logWarn("AdGuard فشل، جاري استخدام Fallback (8.8.8.8)");
+    if (!forwardWithFallback(query, queryLen, FALLBACK_DNS)) {
+      logError("Fallback فشل أيضاً!");
+    }
   }
 }
 
@@ -244,64 +336,73 @@ void selectMode() {
   while (true) {
     printMenu();
     String choice = readSerialLine();
-    if (choice == "1") { mode = 1; Serial.println("✅ الوضع 1: عرض الترافيك فقط."); return; }
+    String lc = choice; lc.toLowerCase();
+
+    if (lc == "scan") { scanNetworks(true); continue; }
+
+    if (choice == "1") { mode = 1; logSuccess("الوضع 1: عرض الترافيك فقط."); return; }
     else if (choice == "2") {
       Serial.println("🔹 أدخل النطاق المطلوب (مثال: facebook.com):");
-      String req = readSerialLine(); if (req.length() == 0) { Serial.println("❌ فارغ."); continue; }
+      String req = readSerialLine(); if (req.length() == 0) { logError("فارغ."); continue; }
       Serial.println("🔹 أدخل الهدف (IP أو نطاق):");
-      String tgt = readSerialLine(); if (tgt.length() == 0) { Serial.println("❌ فارغ."); continue; }
+      String tgt = readSerialLine(); if (tgt.length() == 0) { logError("فارغ."); continue; }
       IPAddress ip;
       if (ip.fromString(tgt)) { targetIP = ip; }
       else {
         Serial.print("⏳ جاري حل النطاق "); Serial.println(tgt);
-        if (!WiFi.hostByName(tgt.c_str(), ip)) { Serial.println("❌ فشل حل النطاق."); continue; }
+        if (!WiFi.hostByName(tgt.c_str(), ip)) { logError("فشل حل النطاق."); continue; }
         targetIP = ip;
       }
       targetDomain = req; mode = 2;
-      Serial.print("✅ الوضع 2: "); Serial.print(req); Serial.print(" -> "); Serial.println(targetIP);
+      logSuccess("الوضع 2: " + req + " -> " + targetIP.toString());
       return;
     } else if (choice == "3") {
       Serial.println("🔹 أدخل النطاق الهدف (سيتم توجيه كل الطلبات إليه):");
-      String tgt = readSerialLine(); if (tgt.length() == 0) { Serial.println("❌ فارغ."); continue; }
+      String tgt = readSerialLine(); if (tgt.length() == 0) { logError("فارغ."); continue; }
       IPAddress ip;
       if (ip.fromString(tgt)) { catchAllIP = ip; catchAllDomain = tgt; }
       else {
         Serial.print("⏳ جاري حل النطاق "); Serial.println(tgt);
-        if (!WiFi.hostByName(tgt.c_str(), ip)) { Serial.println("❌ فشل حل النطاق."); continue; }
+        if (!WiFi.hostByName(tgt.c_str(), ip)) { logError("فشل حل النطاق."); continue; }
         catchAllIP = ip; catchAllDomain = tgt;
       }
       mode = 3; catchAllResolved = true;
-      Serial.print("✅ الوضع 3: كل الطلبات -> "); Serial.print(catchAllDomain);
-      Serial.print(" / "); Serial.println(catchAllIP);
+      logSuccess("الوضع 3: كل الطلبات -> " + catchAllDomain + " / " + catchAllIP.toString());
       return;
     } else if (choice == "4") {
-      mode = 1; Serial.println("✅ تم إلغاء التوجيه. وضع 1."); return;
-    } else Serial.println("❓ اختيار غير صالح.");
+      mode = 1; logSuccess("تم إلغاء التوجيه. وضع 1."); return;
+    } else logError("اختيار غير صالح.");
   }
 }
 
 // ====== Setup & Loop ======
 void setup() {
   Serial.begin(SERIAL_BAUD);
-
-  // انتظر جاهزية USB CDC (ESP32-S3 Native USB) حتى 5 ثوانٍ
   unsigned long usbStart = millis();
-  while (!Serial && millis() - usbStart < 5000) {
-    delay(10);
-  }
+  while (!Serial && millis() - usbStart < 5000) { delay(10); }
   delay(300);
 
   bootTime = millis();
   printBanner();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true);
+  delay(100);
+
+  // فحص تلقائي للشبكات عند البدء
+  scanNetworks(true);
 
   prefs.begin("wifi_cfg", false);
   currentSSID = prefs.getString("ssid", "");
   currentPass = prefs.getString("pass", "");
 
   if (currentSSID.length() == 0) {
-    Serial.println("⚠️ لم يتم العثور على بيانات شبكة محفوظة.");
+    logWarn("لم يتم العثور على بيانات شبكة محفوظة.");
     requestWiFiCredentials();
+  } else {
+    logInfo("تم العثور على بيانات محفوظة، جاري الاتصال...");
   }
+
   connectWiFi();
   if (wifiConnected) selectMode();
 }
@@ -311,14 +412,18 @@ void loop() {
     String cmd = Serial.readStringUntil('\n'); cmd.trim();
     String lc = cmd; lc.toLowerCase();
     if (lc == "reset") {
-      Serial.println("🔄 مسح البيانات وإعادة التشغيل...");
+      logWarn("مسح البيانات وإعادة التشغيل...");
       prefs.clear(); delay(1000); ESP.restart();
     } else if (lc == "status") printStatus();
+    else if (lc == "scan") scanNetworks(true);
     else if (lc == "menu" || lc == "mode") selectMode();
   }
 
   if (!wifiConnected || WiFi.status() != WL_CONNECTED) {
-    if (wifiConnected) { Serial.println("⚠️ انقطع الاتصال! جاري إعادة المحاولة..."); wifiConnected = false; }
+    if (wifiConnected) {
+      logWarn("انقطع الاتصال! جاري إعادة المحاولة...");
+      wifiConnected = false;
+    }
     delay(5000);
     if (currentSSID.length() > 0) connectWiFi();
     return;
@@ -329,31 +434,23 @@ void loop() {
 
   uint8_t buf[512];
   int len = udp.read(buf, sizeof(buf));
-  if (len < 12) return;
+  if (len < 12) { logWarn("حزمة DNS قصيرة جداً."); return; }
 
   String domain = parseDomainName(buf, len);
-  if (domain.length() == 0) return;
+  if (domain.length() == 0) { logWarn("تعذر استخراج النطاق."); return; }
 
   uint16_t qtype = getQueryType(buf, len);
   IPAddress clientIP = udp.remoteIP();
   unsigned long sec = (millis() - bootTime) / 1000;
 
-  // طباعة بدون اسم الجهاز
-  Serial.printf("🔍 [%lu s] [%s] %s (type %u)\n",
-                sec, clientIP.toString().c_str(),
-                domain.c_str(), qtype);
+  logDNS("[" + String(sec) + "s] [" + clientIP.toString() + "] " + domain + " (type " + String(qtype) + ")");
 
-  // تمرير استعلامات non-A إلى AdGuard
-  if (qtype != 1) {
-    forwardDNSQuery(buf, len);
-    return;
-  }
+  if (qtype != 1) { forwardDNSQuery(buf, len); return; }
 
-  // معالجة حسب الوضع
   if (mode == 1) {
     IPAddress cached;
     if (cacheLookup(domain, cached)) {
-      Serial.print("   ↳ [Cache] "); Serial.println(cached);
+      logInfo("Cache Hit: " + cached.toString());
       sendDNSResponse(buf, len, cached);
       return;
     }
@@ -379,23 +476,23 @@ void loop() {
       udp.write(response, rlen);
       udp.endPacket();
     } else {
-      Serial.println("   ⚠️ AdGuard فشل، استخدام Fallback");
+      logWarn("AdGuard فشل، استخدام Fallback");
       forwardWithFallback(buf, len, FALLBACK_DNS);
     }
   } else if (mode == 2) {
     if (domain.equalsIgnoreCase(targetDomain)) {
-      Serial.print("   ↳ Redirect -> "); Serial.println(targetIP);
+      logInfo("Redirect -> " + targetIP.toString());
       sendDNSResponse(buf, len, targetIP);
     } else {
       IPAddress cached;
       if (cacheLookup(domain, cached)) {
-        Serial.print("   ↳ [Cache] "); Serial.println(cached);
+        logInfo("Cache Hit: " + cached.toString());
         sendDNSResponse(buf, len, cached);
       } else forwardDNSQuery(buf, len);
     }
   } else if (mode == 3) {
     if (catchAllResolved && !domain.equalsIgnoreCase(catchAllDomain)) {
-      Serial.print("   ↳ Catch-All -> "); Serial.println(catchAllIP);
+      logInfo("Catch-All -> " + catchAllIP.toString());
       sendDNSResponse(buf, len, catchAllIP);
     } else {
       forwardDNSQuery(buf, len);
