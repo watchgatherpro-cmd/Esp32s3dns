@@ -1,9 +1,11 @@
 /*
- * ezzi54 DNS Monitor & Traffic Control v2.8 (ESP32-S3)
- * - All messages in English
- * - Internet connectivity test with delays between lines
+ * ezzi54 DNS Monitor & Traffic Control v3.0 (ESP32-S3)
+ * - Keeps [DNS] logs for every query
+ * - Removes DNS failure warnings/errors during operation
+ * - All boot/menu messages in English
+ * - Internet connectivity test with delays
  * - PRIMARY_DNS = Gateway IP automatically
- * - Fallback to 8.8.8.8 / 1.1.1.1
+ * - Fallback to 8.8.8.8 / 1.1.1.1 (silent)
  * - Auto WiFi scan on boot & failure
  * - DNS Cache (5 min TTL, 80 entries)
  * - Interactive menu: 1=monitor, 2=single, 3=catch-all, 4=off
@@ -111,7 +113,7 @@ bool scanNetworks(bool printTable = true) {
   return found;
 }
 
-// ====== Internet Connectivity Test (with delays) ======
+// ====== Internet Connectivity Test ======
 void testInternetConnectivity() {
   Serial.println("==========================================");
   delay(400);
@@ -202,7 +204,7 @@ void printBanner() {
   Serial.println("  ██╔══╝   ███╔╝   ███╔╝  ██║╚════██║╚════██║");
   Serial.println("  ███████╗███████╗███████╗██║███████║███████║");
   Serial.println("  ╚══════╝╚══════╝╚══════╝╚═╝╚══════╝╚══════╝");
-  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v2.8");
+  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v3.0");
   Serial.println();
 }
 
@@ -368,14 +370,11 @@ bool forwardWithFallback(uint8_t* query, int queryLen, IPAddress dnsServer) {
   return true;
 }
 
+// صامتة: لا تطبع أي رسالة فشل
 void forwardDNSQuery(uint8_t* query, int queryLen) {
   if (!forwardWithFallback(query, queryLen, PRIMARY_DNS)) {
-    logWarn("Gateway DNS failed, using Fallback (8.8.8.8)");
     if (!forwardWithFallback(query, queryLen, FALLBACK_DNS)) {
-      logWarn("Fallback 1 failed, using 1.1.1.1");
-      if (!forwardWithFallback(query, queryLen, FALLBACK_DNS2)) {
-        logError("All DNS servers failed!");
-      }
+      forwardWithFallback(query, queryLen, FALLBACK_DNS2);
     }
   }
 }
@@ -490,10 +489,10 @@ void loop() {
 
   uint8_t buf[512];
   int len = udp.read(buf, sizeof(buf));
-  if (len < 12) { logWarn("DNS packet too short."); return; }
+  if (len < 12) return;
 
   String domain = parseDomainName(buf, len);
-  if (domain.length() == 0) { logWarn("Failed to parse domain."); return; }
+  if (domain.length() == 0) return;
 
   uint16_t qtype = getQueryType(buf, len);
   IPAddress clientIP = udp.remoteIP();
@@ -532,7 +531,6 @@ void loop() {
       udp.write(response, rlen);
       udp.endPacket();
     } else {
-      logWarn("Gateway DNS failed, using Fallback");
       forwardDNSQuery(buf, len);
     }
   } else if (mode == 2) {
