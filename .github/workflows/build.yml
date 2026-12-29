@@ -24,11 +24,24 @@ jobs:
 
       - name: Compile Sketch
         run: |
+          set -e
+          SKETCH=$(find . -maxdepth 2 -name "*.ino" | head -n 1)
+          if [ -z "$SKETCH" ]; then
+            echo "No .ino file found!" && exit 1
+          fi
+          echo "Found sketch: $SKETCH"
+          SKETCH_DIR=$(dirname "$SKETCH")
+          SKETCH_NAME=$(basename "$SKETCH" .ino)
+          FOLDER_NAME=$(basename "$SKETCH_DIR")
+          if [ "$SKETCH_NAME" != "$FOLDER_NAME" ]; then
+            echo "Renaming $SKETCH to $SKETCH_DIR/$FOLDER_NAME.ino"
+            cp "$SKETCH" "$SKETCH_DIR/$FOLDER_NAME.ino"
+          fi
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,FlashSize=8M,PSRAM=opi" \
             --export-binaries \
             --output-dir build \
-            .
+            "$SKETCH_DIR"
 
       - name: List build files
         run: ls -la build/
@@ -43,12 +56,10 @@ jobs:
           PARTITIONS=$(find build -name "*.partitions.bin" | head -n 1)
           APP=$(find build -name "*.ino.bin" | head -n 1)
           BOOT_APP0=$(find ~/.arduino15/packages/esp32 -name "boot_app0.bin" | head -n 1)
-
           echo "Bootloader: $BOOTLOADER"
           echo "Partitions: $PARTITIONS"
           echo "App: $APP"
           echo "BootApp0: $BOOT_APP0"
-
           esptool.py --chip esp32s3 merge_bin -o build/merged.bin \
             --flash_mode dio --flash_freq 80m --flash_size 8MB \
             0x0 "$BOOTLOADER" \
