@@ -3,7 +3,6 @@
 #include "config.h"
 #include "logger.h"
 
-// ====== قراءة سطر من Serial ======
 inline String readSerialLine() {
   while (!Serial.available()) delay(10);
   String s = Serial.readStringUntil('\n');
@@ -11,7 +10,6 @@ inline String readSerialLine() {
   return s;
 }
 
-// ====== وصف حالة WiFi ======
 inline String wifiStatusToString(wl_status_t st) {
   switch (st) {
     case WL_IDLE_STATUS:     return "IDLE";
@@ -25,7 +23,6 @@ inline String wifiStatusToString(wl_status_t st) {
   }
 }
 
-// ====== فحص الشبكات ======
 inline int scanNetworksPrint() {
   logInfo("Starting WiFi scan (2.4GHz)...");
   int n = WiFi.scanNetworks(false, false);
@@ -56,7 +53,6 @@ inline int scanNetworksPrint() {
   return n;
 }
 
-// ====== اختبار الاتصال بالإنترنت ======
 inline void testInternetConnectivity() {
   Serial.println("==========================================");
   delay(400);
@@ -101,7 +97,6 @@ inline void testInternetConnectivity() {
   Serial.println();
 }
 
-// ====== إدخال بيانات الشبكة ======
 inline void requestWiFiCredentials() {
   Serial.println("Enter WiFi credentials:");
   Serial.println("SSID:");
@@ -120,7 +115,6 @@ inline void requestWiFiCredentials() {
   logSuccess("WiFi credentials saved!");
 }
 
-// ====== الاتصال بالشبكة ======
 inline bool connectWiFi() {
   Serial.println("\nConnecting to WiFi...");
   WiFi.disconnect(true);
