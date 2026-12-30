@@ -2,7 +2,6 @@
 
 #include <Arduino.h>
 
-// ====== Logging ======
 inline void logInfo(const String &msg) {
   Serial.printf("[INFO][%lu] %s\n", millis(), msg.c_str());
 }
