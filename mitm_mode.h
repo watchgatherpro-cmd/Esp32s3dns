@@ -4,28 +4,47 @@
 #include "logger.h"
 #include "wifi_manager.h"
 
+#define MAX_AP_CLIENTS 5
+
 // ====== طباعة حالة AP ======
 inline void printAPStatus() {
   if (mitmActive) {
     Serial.print("   AP SSID: "); Serial.println(mitmAPName);
     Serial.print("   AP IP:   "); Serial.println(WiFi.softAPIP());
+    Serial.print("   AP Clients: "); Serial.println(WiFi.softAPgetStationNum());
+    Serial.print("   Max Clients: "); Serial.println(MAX_AP_CLIENTS);
   }
 }
 
-// ====== حدث اتصال/انفصال العملاء عن AP ======
+// ====== NAT (اختياري، حسب دعم النواة) ======
+inline bool enableNAT() {
+#ifdef CONFIG_LWIP_IPV4_NAPT
+  Serial.println("[NAT] NAPT enabled in this core.");
+  return true;
+#else
+  Serial.println("[NAT] NAPT not enabled in this core build.");
+  return false;
+#endif
+}
+
+// ====== حدث اتصال/انفصال العملاء ======
 inline void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
-    Serial.printf("[MITM][%lu] Client CONNECTED: MAC=%02X:%02X:%02X:%02X:%02X:%02X\n",
+    int clients = WiFi.softAPgetStationNum();
+    Serial.printf("[MITM][%lu] Client CONNECTED: MAC=%02X:%02X:%02X:%02X:%02X:%02X (clients=%d/%d)\n",
       millis(),
       info.wifi_ap_staconnected.mac[0], info.wifi_ap_staconnected.mac[1],
       info.wifi_ap_staconnected.mac[2], info.wifi_ap_staconnected.mac[3],
-      info.wifi_ap_staconnected.mac[4], info.wifi_ap_staconnected.mac[5]);
+      info.wifi_ap_staconnected.mac[4], info.wifi_ap_staconnected.mac[5],
+      clients, MAX_AP_CLIENTS);
   } else if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
-    Serial.printf("[MITM][%lu] Client DISCONNECTED: MAC=%02X:%02X:%02X:%02X:%02X:%02X\n",
+    int clients = WiFi.softAPgetStationNum();
+    Serial.printf("[MITM][%lu] Client DISCONNECTED: MAC=%02X:%02X:%02X:%02X:%02X:%02X (clients=%d/%d)\n",
       millis(),
       info.wifi_ap_stadisconnected.mac[0], info.wifi_ap_stadisconnected.mac[1],
       info.wifi_ap_stadisconnected.mac[2], info.wifi_ap_stadisconnected.mac[3],
-      info.wifi_ap_stadisconnected.mac[4], info.wifi_ap_stadisconnected.mac[5]);
+      info.wifi_ap_stadisconnected.mac[4], info.wifi_ap_stadisconnected.mac[5],
+      clients, MAX_AP_CLIENTS);
   }
 }
 
@@ -33,7 +52,6 @@ inline void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
 inline void startMITMMode() {
   mitmActive = true;
 
-  // 1) فحص الشبكات
   int n = scanNetworksPrint();
   if (n <= 0) {
     logError("No networks to choose.");
@@ -41,7 +59,6 @@ inline void startMITMMode() {
     return;
   }
 
-  // 2) اختيار الشبكة
   Serial.println("Select network number to connect (STA):");
   String sel = readSerialLine();
   int idx = sel.toInt() - 1;
@@ -55,7 +72,6 @@ inline void startMITMMode() {
   Serial.println("Enter password for \"" + targetSSID + "\":");
   String targetPass = readSerialLine();
 
-  // 3) اسم شبكة AP التي سيفتحها ESP32
   Serial.println("Enter name for your new AP (e.g. ezzi54-MITM):");
   mitmAPName = readSerialLine();
   if (mitmAPName.length() == 0) mitmAPName = "ezzi54-MITM";
@@ -67,7 +83,6 @@ inline void startMITMMode() {
     mitmAPPass = "12345678";
   }
 
-  // 4) الاتصال بالشبكة المختارة (STA)
   currentSSID = targetSSID;
   currentPass = targetPass;
   Serial.println("Connecting STA to " + targetSSID + "...");
@@ -91,27 +106,27 @@ inline void startMITMMode() {
   logSuccess("STA connected! IP: " + WiFi.localIP().toString());
   PRIMARY_DNS = WiFi.gatewayIP();
 
-  // 5) فتح شبكة AP
+  // فتح AP مع حد أقصى 5 عملاء (رفض صامت للجهاز السادس)
   if (mitmAPPass.length() > 0) {
-    WiFi.softAP(mitmAPName.c_str(), mitmAPPass.c_str());
+    WiFi.softAP(mitmAPName.c_str(), mitmAPPass.c_str(), 1, 0, MAX_AP_CLIENTS);
   } else {
-    WiFi.softAP(mitmAPName.c_str());
+    WiFi.softAP(mitmAPName.c_str(), NULL, 1, 0, MAX_AP_CLIENTS);
   }
 
   IPAddress apIP = WiFi.softAPIP();
   logSuccess("AP started: " + mitmAPName + " | AP IP: " + apIP.toString());
-  Serial.println("Connect any device to this AP. Every client will get an IP from ESP32.");
+  Serial.println("Connect any device to this AP. Max clients: " + String(MAX_AP_CLIENTS));
   Serial.println("Type 'back' to return to main menu.");
 
-  // 6) بدء خادم DNS والاستماع على كل الواجهات
+  enableNAT();
+
   udp.begin(DNS_PORT);
   upstreamUdp.begin(0);
 
-  // 7) تسجيل حدث اتصال العملاء
   WiFi.onEvent(handleWiFiEvent);
 }
 
-// ====== إيقاف وضع MITM والعودة ======
+// ====== إيقاف وضع MITM ======
 inline void stopMITMMode() {
   if (!mitmActive) return;
   mitmActive = false;
