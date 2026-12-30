@@ -4,7 +4,6 @@
 #include "logger.h"
 #include "wifi_manager.h"
 
-// ====== قائمة أوضاع DNS ======
 inline void printDNSMenu() {
   Serial.println("+------------------------------------------+");
   Serial.println("|        Select DNS Operating Mode:        |");
@@ -16,7 +15,6 @@ inline void printDNSMenu() {
   Serial.println("Type the number and press Enter (or 'scan' / 'test' / 'menu'):");
 }
 
-// ====== اختيار وضع DNS ======
 inline void selectDNSMode() {
   while (true) {
     printDNSMenu();
@@ -24,17 +22,9 @@ inline void selectDNSMode() {
     String lc = choice;
     lc.toLowerCase();
 
-    if (lc == "scan") {
-      scanNetworksPrint();
-      continue;
-    }
-    if (lc == "test") {
-      testInternetConnectivity();
-      continue;
-    }
-    if (lc == "menu") {
-      return; // العودة للقائمة الرئيسية (تُطبع في الملف الرئيسي)
-    }
+    if (lc == "scan") { scanNetworksPrint(); continue; }
+    if (lc == "test") { testInternetConnectivity(); continue; }
+    if (lc == "menu") { return; }
 
     if (choice == "1") {
       mode = 1;
@@ -43,28 +33,18 @@ inline void selectDNSMode() {
     } else if (choice == "2") {
       Serial.println("Enter source domain (e.g. facebook.com):");
       String req = readSerialLine();
-      if (req.length() == 0) {
-        logError("Empty.");
-        continue;
-      }
+      if (req.length() == 0) { logError("Empty."); continue; }
 
       Serial.println("Enter target (IP or domain):");
       String tgt = readSerialLine();
-      if (tgt.length() == 0) {
-        logError("Empty.");
-        continue;
-      }
+      if (tgt.length() == 0) { logError("Empty."); continue; }
 
       IPAddress ip;
       if (ip.fromString(tgt)) {
         targetIP = ip;
       } else {
-        Serial.print("Resolving ");
-        Serial.println(tgt);
-        if (!WiFi.hostByName(tgt.c_str(), ip)) {
-          logError("Failed to resolve target.");
-          continue;
-        }
+        Serial.print("Resolving "); Serial.println(tgt);
+        if (!WiFi.hostByName(tgt.c_str(), ip)) { logError("Failed to resolve target."); continue; }
         targetIP = ip;
       }
 
@@ -75,22 +55,15 @@ inline void selectDNSMode() {
     } else if (choice == "3") {
       Serial.println("Enter target domain/IP (all requests will go here):");
       String tgt = readSerialLine();
-      if (tgt.length() == 0) {
-        logError("Empty.");
-        continue;
-      }
+      if (tgt.length() == 0) { logError("Empty."); continue; }
 
       IPAddress ip;
       if (ip.fromString(tgt)) {
         catchAllIP = ip;
         catchAllDomain = tgt;
       } else {
-        Serial.print("Resolving ");
-        Serial.println(tgt);
-        if (!WiFi.hostByName(tgt.c_str(), ip)) {
-          logError("Failed to resolve target.");
-          continue;
-        }
+        Serial.print("Resolving "); Serial.println(tgt);
+        if (!WiFi.hostByName(tgt.c_str(), ip)) { logError("Failed to resolve target."); continue; }
         catchAllIP = ip;
         catchAllDomain = tgt;
       }
