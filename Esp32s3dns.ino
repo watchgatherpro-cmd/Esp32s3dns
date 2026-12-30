@@ -1,10 +1,3 @@
-/*
- * ezzi54 DNS Monitor & Traffic Control v3.2 (ESP32-S3)
- * Multi-file project:
- *   config.h, logger.h, dns_server.h, wifi_manager.h, dns_mode.h, mitm_mode.h
- * Main menu: 1 = DNS Traffic Hack, 2 = MITM WiFi Attack
- */
-
 #include "config.h"
 #include "logger.h"
 #include "dns_server.h"
@@ -12,7 +5,6 @@
 #include "dns_mode.h"
 #include "mitm_mode.h"
 
-// ====== تعريف المتغيرات العامة (المعلنة extern في config.h) ======
 IPAddress PRIMARY_DNS;
 IPAddress FALLBACK_DNS(8, 8, 8, 8);
 IPAddress FALLBACK_DNS2(1, 1, 1, 1);
@@ -37,7 +29,6 @@ bool mitmActive = false;
 String mitmAPName = "ezzi54-MITM";
 String mitmAPPass = "12345678";
 
-// ====== طباعة ======
 void printBanner() {
   Serial.println();
   Serial.println("  ███████╗███████╗███████╗██╗███████╗███████╗");
@@ -46,7 +37,7 @@ void printBanner() {
   Serial.println("  ██╔══╝   ███╔╝   ███╔╝  ██║╚════██║╚════██║");
   Serial.println("  ███████╗███████╗███████╗██║███████║███████║");
   Serial.println("  ╚══════╝╚══════╝╚══════╝╚═╝╚══════╝╚══════╝");
-  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v3.2");
+  Serial.println("        DNS MONITOR & TRAFFIC CONTROL v3.3");
   Serial.println();
 }
 
@@ -70,9 +61,7 @@ void printStatus() {
     Serial.print("   RSSI: "); Serial.println(WiFi.RSSI());
     Serial.print("   PRIMARY_DNS: "); Serial.println(PRIMARY_DNS);
   }
-  if (mitmActive) {
-    printAPStatus();
-  }
+  if (mitmActive) printAPStatus();
   Serial.print("   DNS Cache size: "); Serial.println(dnsCache.size());
   Serial.print("   Uptime: "); Serial.print((millis() - bootTime) / 1000); Serial.println(" s");
   Serial.print("   Current mode: ");
@@ -87,7 +76,6 @@ void printStatus() {
   Serial.println();
 }
 
-// ====== Setup ======
 void setup() {
   Serial.begin(SERIAL_BAUD);
   unsigned long usbStart = millis();
@@ -106,13 +94,10 @@ void setup() {
   while (true) {
     printMainMenu();
     String choice = readSerialLine();
-    String lc = choice;
-    lc.toLowerCase();
+    String lc = choice; lc.toLowerCase();
 
     if (choice == "1") {
-      // ===== DNS Traffic Hack =====
       scanNetworksPrint();
-
       currentSSID = prefs.getString("ssid", "");
       currentPass = prefs.getString("pass", "");
       if (currentSSID.length() == 0) {
@@ -121,13 +106,9 @@ void setup() {
       } else {
         logInfo("Found saved credentials, connecting...");
       }
-
-      if (connectWiFi()) {
-        selectDNSMode();
-      }
+      if (connectWiFi()) selectDNSMode();
       return;
     } else if (choice == "2") {
-      // ===== MITM WiFi Attack =====
       startMITMMode();
       return;
     } else {
@@ -136,37 +117,21 @@ void setup() {
   }
 }
 
-// ====== Loop ======
 void loop() {
-  // أوامر عامة
   if (Serial.available()) {
-    String cmd = Serial.readStringUntil('\n');
-    cmd.trim();
-    String lc = cmd;
-    lc.toLowerCase();
+    String cmd = Serial.readStringUntil('\n'); cmd.trim();
+    String lc = cmd; lc.toLowerCase();
 
     if (lc == "reset") {
       logWarn("Clearing credentials and restarting...");
-      prefs.clear();
-      delay(1000);
-      ESP.restart();
-    } else if (lc == "status") {
-      printStatus();
-    } else if (lc == "scan") {
-      scanNetworksPrint();
-    } else if (lc == "test") {
-      testInternetConnectivity();
-    } else if (lc == "menu") {
-      printMainMenu();
-    } else if (lc == "back") {
-      if (mitmActive) {
-        stopMITMMode();
-        printMainMenu();
-      }
-    }
+      prefs.clear(); delay(1000); ESP.restart();
+    } else if (lc == "status") printStatus();
+    else if (lc == "scan") scanNetworksPrint();
+    else if (lc == "test") testInternetConnectivity();
+    else if (lc == "menu") printMainMenu();
+    else if (lc == "back") { if (mitmActive) { stopMITMMode(); printMainMenu(); } }
   }
 
-  // إعادة الاتصال التلقائية إذا لم نكن في MITM
   if (!wifiConnected && !mitmActive) {
     if (WiFi.status() != WL_CONNECTED && currentSSID.length() > 0) {
       delay(5000);
@@ -175,7 +140,6 @@ void loop() {
     }
   }
 
-  // ===== خادم DNS (يعمل في الوضعين) =====
   int packetSize = udp.parsePacket();
   if (!packetSize) return;
 
@@ -192,39 +156,22 @@ void loop() {
 
   logDNS("[" + String(sec) + "s] [" + clientIP.toString() + "] " + domain + " (type " + String(qtype) + ")");
 
-  if (qtype != 1) {
-    forwardDNSQuery(buf, len);
-    return;
-  }
+  if (qtype != 1) { forwardDNSQuery(buf, len); return; }
 
   if (mode == 1) {
     IPAddress cached;
-    if (cacheLookup(domain, cached)) {
-      logInfo("Cache Hit: " + cached.toString());
-      sendDNSResponse(buf, len, cached);
-      return;
-    }
+    if (cacheLookup(domain, cached)) { logInfo("Cache Hit: " + cached.toString()); sendDNSResponse(buf, len, cached); return; }
     forwardDNSQuery(buf, len);
   } else if (mode == 2) {
-    if (domain.equalsIgnoreCase(targetDomain)) {
-      logInfo("Redirect -> " + targetIP.toString());
-      sendDNSResponse(buf, len, targetIP);
-    } else {
+    if (domain.equalsIgnoreCase(targetDomain)) { logInfo("Redirect -> " + targetIP.toString()); sendDNSResponse(buf, len, targetIP); }
+    else {
       IPAddress cached;
-      if (cacheLookup(domain, cached)) {
-        logInfo("Cache Hit: " + cached.toString());
-        sendDNSResponse(buf, len, cached);
-      } else {
-        forwardDNSQuery(buf, len);
-      }
+      if (cacheLookup(domain, cached)) { logInfo("Cache Hit: " + cached.toString()); sendDNSResponse(buf, len, cached); }
+      else forwardDNSQuery(buf, len);
     }
   } else if (mode == 3) {
-    if (catchAllResolved && !domain.equalsIgnoreCase(catchAllDomain)) {
-      logInfo("Catch-All -> " + catchAllIP.toString());
-      sendDNSResponse(buf, len, catchAllIP);
-    } else {
-      forwardDNSQuery(buf, len);
-    }
+    if (catchAllResolved && !domain.equalsIgnoreCase(catchAllDomain)) { logInfo("Catch-All -> " + catchAllIP.toString()); sendDNSResponse(buf, len, catchAllIP); }
+    else forwardDNSQuery(buf, len);
   } else {
     forwardDNSQuery(buf, len);
   }
