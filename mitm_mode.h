@@ -3,10 +3,9 @@
 #include "config.h"
 #include "logger.h"
 #include "wifi_manager.h"
+#include "esp_netif.h"
+#include "lwip/lwip_napt.h"
 
-#define MAX_AP_CLIENTS 5
-
-// ====== طباعة حالة AP ======
 inline void printAPStatus() {
   if (mitmActive) {
     Serial.print("   AP SSID: "); Serial.println(mitmAPName);
@@ -16,18 +15,30 @@ inline void printAPStatus() {
   }
 }
 
-// ====== NAT (اختياري، حسب دعم النواة) ======
+// ====== تفعيل NAT ======
 inline bool enableNAT() {
-#ifdef CONFIG_LWIP_IPV4_NAPT
-  Serial.println("[NAT] NAPT enabled in this core.");
-  return true;
+  esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!ap_netif) {
+    logError("[NAT] Cannot get AP netif handle.");
+    return false;
+  }
+
+#if defined(CONFIG_LWIP_IPV4_NAPT) || defined(CONFIG_LWIP_NAPT)
+  esp_err_t err = esp_netif_napt_enable(ap_netif);
+  if (err == ESP_OK) {
+    logSuccess("[NAT] NAPT enabled on AP interface.");
+    return true;
+  } else {
+    logError("[NAT] esp_netif_napt_enable failed: " + String(err));
+    return false;
+  }
 #else
-  Serial.println("[NAT] NAPT not enabled in this core build.");
+  logWarn("[NAT] NAPT not compiled in this core. Internet for clients unavailable.");
   return false;
 #endif
 }
 
-// ====== حدث اتصال/انفصال العملاء ======
+// ====== أحداث AP ======
 inline void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
     int clients = WiFi.softAPgetStationNum();
@@ -48,25 +59,17 @@ inline void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   }
 }
 
-// ====== بدء وضع MITM ======
+// ====== بدء MITM ======
 inline void startMITMMode() {
   mitmActive = true;
 
   int n = scanNetworksPrint();
-  if (n <= 0) {
-    logError("No networks to choose.");
-    mitmActive = false;
-    return;
-  }
+  if (n <= 0) { logError("No networks to choose."); mitmActive = false; return; }
 
   Serial.println("Select network number to connect (STA):");
   String sel = readSerialLine();
   int idx = sel.toInt() - 1;
-  if (idx < 0 || idx >= n) {
-    logError("Invalid number.");
-    mitmActive = false;
-    return;
-  }
+  if (idx < 0 || idx >= n) { logError("Invalid number."); mitmActive = false; return; }
 
   String targetSSID = WiFi.SSID(idx);
   Serial.println("Enter password for \"" + targetSSID + "\":");
@@ -91,9 +94,7 @@ inline void startMITMMode() {
 
   int tries = 0;
   while (WiFi.status() != WL_CONNECTED && tries < 30) {
-    delay(500);
-    Serial.print(".");
-    tries++;
+    delay(500); Serial.print("."); tries++;
   }
 
   if (WiFi.status() != WL_CONNECTED) {
@@ -106,7 +107,7 @@ inline void startMITMMode() {
   logSuccess("STA connected! IP: " + WiFi.localIP().toString());
   PRIMARY_DNS = WiFi.gatewayIP();
 
-  // فتح AP مع حد أقصى 5 عملاء (رفض صامت للجهاز السادس)
+  // فتح AP مع حد أقصى 5 عملاء
   if (mitmAPPass.length() > 0) {
     WiFi.softAP(mitmAPName.c_str(), mitmAPPass.c_str(), 1, 0, MAX_AP_CLIENTS);
   } else {
@@ -118,6 +119,7 @@ inline void startMITMMode() {
   Serial.println("Connect any device to this AP. Max clients: " + String(MAX_AP_CLIENTS));
   Serial.println("Type 'back' to return to main menu.");
 
+  // تفعيل NAT
   enableNAT();
 
   udp.begin(DNS_PORT);
@@ -126,7 +128,6 @@ inline void startMITMMode() {
   WiFi.onEvent(handleWiFiEvent);
 }
 
-// ====== إيقاف وضع MITM ======
 inline void stopMITMMode() {
   if (!mitmActive) return;
   mitmActive = false;
