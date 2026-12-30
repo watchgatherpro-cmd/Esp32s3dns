@@ -3,7 +3,6 @@
 #include "config.h"
 #include "logger.h"
 
-// ====== DNS Cache ======
 struct CacheEntry {
   String domain;
   IPAddress ip;
@@ -38,7 +37,6 @@ inline void cacheStore(const String &domain, IPAddress ip) {
   dnsCache[domain] = e;
 }
 
-// ====== DNS Parse ======
 inline String parseDomainName(uint8_t* buf, int len) {
   if (len < 13) return "";
   int pos = 12;
@@ -69,7 +67,6 @@ inline uint16_t getQueryType(uint8_t* buf, int len) {
   return (buf[pos] << 8) | buf[pos + 1];
 }
 
-// ====== DNS Response ======
 inline void sendDNSResponse(uint8_t* query, int queryLen, IPAddress ip) {
   uint8_t response[512];
   int pos = 0;
@@ -92,7 +89,6 @@ inline void sendDNSResponse(uint8_t* query, int queryLen, IPAddress ip) {
   udp.endPacket();
 }
 
-// ====== DNS over TCP (upstream) ======
 inline bool forwardDNSOverTCP(uint8_t* query, int queryLen, IPAddress dnsServer) {
   WiFiClient client;
   client.setTimeout(2000);
