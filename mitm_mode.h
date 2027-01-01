@@ -15,15 +15,21 @@ inline void printAPStatus() {
   }
 }
 
-// ====== تفعيل NAT ======
+// ====== تفعيل NAT بشكل صحيح ======
 inline bool enableNAT() {
-  esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-  if (!ap_netif) {
-    logError("[NAT] Cannot get AP netif handle.");
+  esp_netif_t *ap_netif  = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  esp_netif_t *sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+
+  if (!ap_netif || !sta_netif) {
+    logError("[NAT] Cannot get netif handles.");
     return false;
   }
 
-#if defined(CONFIG_LWIP_IPV4_NAPT) || defined(CONFIG_LWIP_NAPT)
+  // 1) اجعل STA هي الواجهة الافتراضية للخروج
+  esp_netif_set_default_netif(sta_netif);
+  logInfo("[NAT] STA set as default netif.");
+
+  // 2) فعّل NAPT على واجهة AP
   esp_err_t err = esp_netif_napt_enable(ap_netif);
   if (err == ESP_OK) {
     logSuccess("[NAT] NAPT enabled on AP interface.");
@@ -32,10 +38,6 @@ inline bool enableNAT() {
     logError("[NAT] esp_netif_napt_enable failed: " + String(err));
     return false;
   }
-#else
-  logWarn("[NAT] NAPT not compiled in this core. Internet for clients unavailable.");
-  return false;
-#endif
 }
 
 // ====== أحداث AP ======
@@ -119,7 +121,7 @@ inline void startMITMMode() {
   Serial.println("Connect any device to this AP. Max clients: " + String(MAX_AP_CLIENTS));
   Serial.println("Type 'back' to return to main menu.");
 
-  // تفعيل NAT
+  // تفعيل NAT الصحيح
   enableNAT();
 
   udp.begin(DNS_PORT);
