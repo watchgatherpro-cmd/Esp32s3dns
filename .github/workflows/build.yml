@@ -39,6 +39,7 @@ jobs:
           fi
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,FlashSize=8M,PSRAM=opi" \
+            --build-property "compiler.cpp.extra_flags=-DCONFIG_LWIP_IP_FORWARD=1 -DCONFIG_LWIP_IPV4_NAPT=1 -DIP_FORWARD_ALLOW_TX_ON_RX_NETIF=1" \
             --export-binaries \
             --output-dir build \
             "$SKETCH_DIR"
